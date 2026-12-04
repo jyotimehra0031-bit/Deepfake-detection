@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI-Generated Face Detector</title>
+<style>
+  :root{
+    --bg:#f6f6f3; --card:#ffffff; --text:#1d1d1b; --muted:#6b6b66; --border:#e2e2dc;
+    --real:#1a7f4b; --fake:#c2410c; --accent:#1f3864; --track:#ecebe6;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#141413; --card:#1e1e1c; --text:#f0efe9; --muted:#a3a29a; --border:#34342f;
+      --real:#4ade80; --fake:#fb923c; --accent:#8ea9db; --track:#2b2b28;
+      color-scheme: dark;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5}
+  main{max-width:640px;margin:0 auto;padding:28px 18px 48px}
+  h1{font-size:1.6rem;margin:0 0 6px;color:var(--accent)}
+  .sub{margin:0 0 20px;color:var(--muted)}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px}
+  .drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:180px;
+        border:2px dashed var(--border);border-radius:12px;text-align:center;cursor:pointer;padding:16px;color:var(--muted)}
+  .drop.over{border-color:var(--accent)}
+  .drop strong{color:var(--text)}
+  #preview{display:none;width:100%;max-height:340px;object-fit:contain;border-radius:10px;margin-bottom:14px;background:var(--track)}
+  button{font:inherit;border:0;border-radius:10px;padding:10px 16px;background:var(--accent);color:#fff;cursor:pointer}
+  @media (prefers-color-scheme: dark){button{color:#10131a}}
+  button:disabled{opacity:.5;cursor:default}
+  #status{margin:12px 0 0;color:var(--muted);font-size:.92rem;min-height:1.4em}
+  #result{display:none;margin-top:16px}
+  .verdict{font-size:1.25rem;font-weight:650;margin:0 0 12px}
+  .row{display:flex;justify-content:space-between;font-size:.92rem;margin:10px 0 4px}
+  .bar{height:12px;border-radius:99px;background:var(--track);overflow:hidden}
+  .fill{height:100%;width:0;border-radius:99px;transition:width .45s ease}
+  .note{margin-top:22px;font-size:.85rem;color:var(--muted)}
+  .note p{margin:0 0 8px}
+</style>
+</head>
+<body>
+<main>
+  <h1>AI-Generated Face Detector</h1>
+  <p class="sub">Upload a face photo and the model will estimate whether it is a real photo or an AI-generated (StyleGAN-style) face.</p>
+
+  <div class="card">
+    <img id="preview" alt="Selected photo preview">
+    <label class="drop" id="drop" for="file">
+      <strong>Tap to choose a photo</strong>
+      <span>or drag and drop an image here</span>
+    </label>
+    <input id="file" type="file" accept="image/*" hidden>
+    <p id="status">Loading model…</p>
+    <div id="result">
+      <p class="verdict" id="verdict"></p>
+      <div class="row"><span>Real photo</span><span id="realPct"></span></div>
+      <div class="bar"><div class="fill" id="realBar" style="background:var(--real)"></div></div>
+      <div class="row"><span>AI-generated</span><span id="fakePct"></span></div>
+      <div class="bar"><div class="fill" id="fakeBar" style="background:var(--fake)"></div></div>
+    </div>
+  </div>
+
+  <div class="note">
+    <p><strong>Private by design:</strong> your photo is analysed in your browser and is never uploaded.</p>
+    <p><strong>Model:</strong> EfficientNetB0 fine-tuned with transfer learning on the 140k Real and Fake Faces dataset, scoring 95.8% accuracy (F1 0.957) on 3,000 held-out test images.</p>
+    <p><strong>Limitations:</strong> it was trained on StyleGAN faces and clean, centred face crops. It may be less reliable on other AI generators, face-swaps, group photos or low-quality images. Educational demo, not a forensic tool.</p>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+<script>
+const IMG = 224;                 // model input size
+const MODEL_URL = "model.onnx";  // file uploaded next to this page
+let session = null;
+
+const $ = id => document.getElementById(id);
+const statusEl = $("status");
+
+async function loadModel() {
+  try {
+    ort.env.wasm.numThreads = 1;
+    session = await ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"] });
+    statusEl.textContent = "Model ready. Choose a photo to analyse.";
+  } catch (err) {
+    console.error(err);
+    statusEl.textContent = "Could not load the model. Please refresh the page and try again.";
+  }
+}
+
+// Centre-crop to a square, resize to 224x224, keep raw 0-255 RGB values in NHWC order
+// (this matches how the model was trained: EfficientNet rescales internally).
+function toTensor(img) {
+  const s = Math.min(img.naturalWidth, img.naturalHeight);
+  const sx = (img.naturalWidth - s) / 2, sy = (img.naturalHeight - s) / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = IMG;
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(img, sx, sy, s, s, 0, 0, IMG, IMG);
+  const px = ctx.getImageData(0, 0, IMG, IMG).data;
+  const data = new Float32Array(IMG * IMG * 3);
+  for (let i = 0, j = 0; i < px.length; i += 4) {
+    data[j++] = px[i]; data[j++] = px[i + 1]; data[j++] = px[i + 2];
+  }
+  return new ort.Tensor("float32", data, [1, IMG, IMG, 3]);
+}
+
+async function analyse(file) {
+  if (!file || !file.type.startsWith("image/")) { statusEl.textContent = "Please choose an image file."; return; }
+  if (!session) { statusEl.textContent = "The model is still loading, please wait a moment."; return; }
+  $("result").style.display = "none";
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = async () => {
+    const preview = $("preview");
+    preview.src = url; preview.style.display = "block";
+    $("drop").style.display = "none";
+    statusEl.textContent = "Analysing…";
+    try {
+      const out = await session.run({ [session.inputNames[0]]: toTensor(img) });
+      const pReal = out[session.outputNames[0]].data[0];   // sigmoid output: 1 = real, 0 = AI-generated
+      showResult(pReal);
+      statusEl.innerHTML = '<button id="again">Try another photo</button>';
+      $("again").onclick = reset;
+    } catch (err) {
+      console.error(err);
+      statusEl.textContent = "Something went wrong while analysing this image.";
+    }
+  };
+  img.onerror = () => { statusEl.textContent = "That file could not be read as an image (try a JPG or PNG)."; };
+  img.src = url;
+}
+
+function showResult(pReal) {
+  const real = pReal * 100, fake = 100 - real;
+  $("verdict").textContent = pReal >= 0.5
+    ? "Looks like a real photo"
+    : "Looks AI-generated";
+  $("verdict").style.color = pReal >= 0.5 ? "var(--real)" : "var(--fake)";
+  $("realPct").textContent = real.toFixed(1) + "%";
+  $("fakePct").textContent = fake.toFixed(1) + "%";
+  $("result").style.display = "block";
+  requestAnimationFrame(() => {
+    $("realBar").style.width = real + "%";
+    $("fakeBar").style.width = fake + "%";
+  });
+}
+
+function reset() {
+  $("result").style.display = "none";
+  $("preview").style.display = "none";
+  $("drop").style.display = "flex";
+  $("file").value = "";
+  statusEl.textContent = "Model ready. Choose a photo to analyse.";
+}
+
+$("file").addEventListener("change", e => analyse(e.target.files[0]));
+const drop = $("drop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => analyse(e.dataTransfer.files[0]));
+
+loadModel();
+</script>
+</body>
+</html>
