@@ -2,7 +2,7 @@
 
 Detects whether a face photo is a **real photograph** or an **AI-generated (StyleGAN) face**. The model runs entirely in your browser, so photos are never uploaded anywhere.
 
-**[Try the live demo](https://jyotimehra2111-deepfake-detection.static.hf.space/index.html)** ]
+**[Try the live demo](https://jyotimehra2111-deepfake-detection.static.hf.space/index.html)** 
 
 ![Demo screenshot](demo.png)
 
